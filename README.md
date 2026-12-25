@@ -17,6 +17,9 @@ err := guardapi.New(guardapi.Config{Router: r, HTTPS: true, MaxBody: 2 << 20, Up
 | `PerMinute` | `int` | `300` requests of one visitor; `< 0` = no limit |
 | `Burst` | `int` | `100` requests at once |
 | `Key` | `func(*gin.Context) string` | `guardapi.ByIP`; `""` = no limit for this request |
+| `DB` | `*sql.DB` | none; required for `Shared` |
+| `Dialect` | `string` | `"sqlite"`, `"postgres"`, `"mysql"` |
+| `Table` | `string` | `"nz_guard"` |
 | `Headers` | `map[string]string` | `guardapi.DefaultHeaders()`; `""` removes a header |
 | `HTTPS` | `bool` | `false`; `true` = browsers use only https for a year |
 | `Origins` | `[]string` | none; other websites that can send requests, `"*"` = all |
@@ -39,10 +42,21 @@ guardapi.Config{OnBlock: func(c *gin.Context, key string) { audit.Log(c, "blocke
 guardapi.Config{Headers: map[string]string{"X-Frame-Options": "DENY"}}
 ```
 
+```go
+guard := guardapi.New(guardapi.Config{Router: r, DB: db.DB, Dialect: string(db.Dialect)})
+r.POST("/login", guard.Shared("login", guardapi.ByIP, 30, 30), login) // on all servers together
+
+human := guardapi.Human(key) // 32 bytes, the same key on all servers
+r.GET("/register", human, registerPage)
+r.POST("/register", human, register)
+```
+
 ## API
 
 - `guardapi.New(config Config) *Module`, `(m *Module) Init() error`
 - `guardapi.Limit(perMinute, burst int) gin.HandlerFunc`, `LimitBy(key, perMinute, burst) gin.HandlerFunc`
+- `(m *Module) Shared(name, key, perMinute, burst) gin.HandlerFunc`: like `LimitBy`, counts on all servers together
+- `guardapi.Human(key []byte) gin.HandlerFunc`: the browser solves a small task before it opens the page or sends the form, no captcha company
 - `guardapi.ByIP(c) string`: IPv4 address or IPv6 /64 network
 - `guardapi.ByUser(id func(c) string)`, `ByField(name string)`: keys for `LimitBy`; without a value they use `ByIP`
 - `guardapi.Cache(browser, shared time.Duration) gin.HandlerFunc`, `PrivateCache(browser) gin.HandlerFunc`
@@ -54,5 +68,6 @@ guardapi.Config{Headers: map[string]string{"X-Frame-Options": "DENY"}}
 - Requests without a browser, such as webhooks and phone apps, are not from another website.
 - A limit by email alone lets others lock out a person for a minute: use a high one.
 - Many phones can share one address: do not set `BlockAfter` too low.
-- The counters are in memory: each server counts alone.
+- The counters are in memory: each server counts alone, only `Shared` counts together.
+- `Human` needs JavaScript. It makes many fake accounts slow and expensive, it does not stop a person.
 - Behind a proxy without `SetTrustedProxies` all visitors can look like one.

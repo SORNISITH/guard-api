@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>One moment</title>
+<style>:root{color-scheme:light dark}body{min-height:90vh;display:grid;place-items:center;margin:0;padding:1rem;font:16px/1.5 ui-monospace,Menlo,Consolas,monospace}</style>
+</head>
+<body>
+<p id="say" role="status">One moment, we check that you are not a robot.</p>
+<noscript>This page needs JavaScript.</noscript>
+<script>
+const K = [], START = []
+for (let n = 2; K.length < 64; n++) {
+  if (Array.from({ length: Math.floor(Math.sqrt(n)) - 1 }, (_, i) => i + 2).some((d) => n % d === 0)) continue
+  const part = (x) => ((x - Math.floor(x)) * 2 ** 32) | 0
+  if (START.length < 8) START.push(part(Math.sqrt(n)))
+  K.push(part(Math.cbrt(n)))
+}
+const W = new Int32Array(64), turn = (x, n) => (x >>> n) | (x << (32 - n))
+// first: returns the first 32 bits of SHA-256 of a short text.
+function first(text) {
+  const blocks = ((text.length + 8) >> 6) + 1, data = new Int32Array(blocks * 16)
+  for (let i = 0; i < text.length; i++) data[i >> 2] |= text.charCodeAt(i) << (24 - (i % 4) * 8)
+  data[text.length >> 2] |= 0x80 << (24 - (text.length % 4) * 8)
+  data[blocks * 16 - 1] = text.length * 8
+  const H = [...START]
+  for (let at = 0; at < data.length; at += 16) {
+    let [a, b, c, d, e, f, g, h] = H
+    for (let i = 0; i < 64; i++) {
+      if (i < 16) W[i] = data[at + i]
+      else {
+        const x = W[i - 15], y = W[i - 2]
+        W[i] = (W[i - 16] + W[i - 7] + (turn(x, 7) ^ turn(x, 18) ^ (x >>> 3)) + (turn(y, 17) ^ turn(y, 19) ^ (y >>> 10))) | 0
+      }
+      const p = (h + (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) | 0
+      const q = ((turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0
+      h = g; g = f; f = e; e = (d + p) | 0; d = c; c = b; b = a; a = (p + q) | 0
+    }
+    ;[a, b, c, d, e, f, g, h].forEach((v, i) => { H[i] = (H[i] + v) | 0 })
+  }
+  return H[0]
+}
+const task = "@TASK@", bits = @BITS@
+let n = 0
+function work() {
+  for (const end = performance.now() + 40; performance.now() < end; n++) if (Math.clz32(first(task + "." + n)) >= bits) return done(task + "." + n)
+  setTimeout(work)
+}
+function done(answer) {
+  document.cookie = "nz_human=" + answer + ";path=/;max-age=3600;samesite=lax" + (location.protocol === "https:" ? ";secure" : "")
+  if (document.cookie.includes("nz_human=" + answer)) location.reload()
+  else document.getElementById("say").textContent = "Please allow cookies for this website, then open the page again."
+}
+work()
+</script>
+</body>
+</html>

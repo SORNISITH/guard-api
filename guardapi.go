@@ -8,6 +8,8 @@
 package guardapi
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -19,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	dbtable "github.com/SORNISITH/db-table"
 	"github.com/gin-gonic/gin"
 )
 
@@ -36,11 +39,17 @@ type Config struct {
 
 	BlockAfter int                              // 200, answers 401, 403, 404 and 429 in BlockTime, then the visitor is blocked; 0 (default) off
 	BlockTime  time.Duration                    // 10 * time.Minute (default)
+	DB         *sql.DB                          // for guard.Shared: limits that count on all servers together
+	Dialect    string                           // "sqlite" (default) | "postgres" | "mysql"
+	Table      string                           // "nz_guard" (default)
 	OnBlock    func(c *gin.Context, key string) // audit.Log(c, "blocked", key, nil)
 }
 
 // Module [Public]: limits requests, blocks bad visitors and sets security headers.
-type Module struct{ config Config }
+type Module struct {
+	config Config
+	counts dbtable.Table[count]
+}
 
 // New [Public]: creates the module.
 func New(config Config) *Module {
@@ -56,7 +65,13 @@ func New(config Config) *Module {
 	if config.BlockTime == 0 {
 		config.BlockTime = 10 * time.Minute
 	}
-	return &Module{config: config}
+	if config.Dialect == "" {
+		config.Dialect = "sqlite"
+	}
+	if config.Table == "" {
+		config.Table = "nz_guard"
+	}
+	return &Module{config, dbtable.Table[count]{DB: config.DB, Dialect: config.Dialect, Name: config.Table}}
 }
 
 // Init [Public]: adds the limits and headers to the router.
@@ -70,6 +85,13 @@ func (m *Module) Init() error {
 	}
 	if c.BlockAfter < 0 || c.BlockTime < time.Second || c.MaxBody < 0 {
 		return errors.New("guard-api: BlockAfter and MaxBody must be 0 or more, BlockTime 1 second or more")
+	}
+	if c.DB != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := m.counts.Sync(ctx); err != nil {
+			return fmt.Errorf("guard-api: %w", err)
+		}
 	}
 	var site gin.HandlerFunc
 	if !slices.Contains(c.Origins, "*") {
