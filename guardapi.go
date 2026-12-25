@@ -4,7 +4,7 @@
 //	r.POST("/contact", guardapi.Limit(5, 5), contact)
 //	r.GET("/news", guardapi.Cache(time.Minute, time.Hour), news)
 //
-// Custom: Config{PerMinute: 600, Key: byUser, Headers: map[string]string{"X-Frame-Options": "DENY"}}
+// Custom: Config{MaxBody: 2 << 20, BlockAfter: 200, PerMinute: 600, Key: byUser, Headers: map[string]string{"X-Frame-Options": "DENY"}}
 package guardapi
 
 import (
@@ -14,6 +14,7 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -29,9 +30,16 @@ type Config struct {
 	Key       func(*gin.Context) string // guardapi.ByIP (default); "" -> no limit for this request
 	Headers   map[string]string         // {"X-Frame-Options": "DENY"} changes a header, "" removes it
 	HTTPS     bool                      // true -> browsers use only https for a year
+	Origins   []string                  // []string{"https://app.example.com"}: other websites that can send requests with cookies, "*" = all
+	MaxBody   int64                     // 2 << 20, bytes of one request; 0 (default) no limit
+	Uploads   []string                  // []string{"/api/files", "/api/print/"}: routes with their own MaxBody, "/" at the end = all below
+
+	BlockAfter int                              // 200, answers 401, 403, 404 and 429 in BlockTime, then the visitor is blocked; 0 (default) off
+	BlockTime  time.Duration                    // 10 * time.Minute (default)
+	OnBlock    func(c *gin.Context, key string) // audit.Log(c, "blocked", key, nil)
 }
 
-// Module [Public]: limits requests and sets security headers.
+// Module [Public]: limits requests, blocks bad visitors and sets security headers.
 type Module struct{ config Config }
 
 // New [Public]: creates the module.
@@ -45,6 +53,9 @@ func New(config Config) *Module {
 	if config.Key == nil {
 		config.Key = ByIP
 	}
+	if config.BlockTime == 0 {
+		config.BlockTime = 10 * time.Minute
+	}
 	return &Module{config: config}
 }
 
@@ -57,9 +68,28 @@ func (m *Module) Init() error {
 	if c.Burst < 1 {
 		return errors.New("guard-api: Burst must be 1 or more")
 	}
+	if c.BlockAfter < 0 || c.BlockTime < time.Second || c.MaxBody < 0 {
+		return errors.New("guard-api: BlockAfter and MaxBody must be 0 or more, BlockTime 1 second or more")
+	}
+	var site gin.HandlerFunc
+	if !slices.Contains(c.Origins, "*") {
+		var err error
+		if site, err = sameSite(c.Origins); err != nil {
+			return fmt.Errorf("guard-api: Origins: %w", err)
+		}
+	}
 	c.Router.Use(m.headers())
+	if c.BlockAfter > 0 {
+		c.Router.Use(newBlocker(c).handle)
+	}
 	if c.PerMinute > 0 {
 		c.Router.Use(LimitBy(c.Key, c.PerMinute, c.Burst))
+	}
+	if site != nil {
+		c.Router.Use(site)
+	}
+	if c.MaxBody > 0 {
+		c.Router.Use(maxBody(c.MaxBody, c.Uploads))
 	}
 	return nil
 }
@@ -112,18 +142,26 @@ func LimitBy(key func(*gin.Context) string, perMinute, burst int) gin.HandlerFun
 	if perMinute < 1 || burst < 1 {
 		panic(fmt.Sprintf("guard-api: wrong limit %d, %d", perMinute, burst))
 	}
-	l := &limiter{perSecond: float64(perMinute) / 60, burst: float64(burst), visitors: map[string]visitor{}}
+	l := newLimiter(float64(perMinute)/60, burst)
 	return func(c *gin.Context) {
 		name := key(c)
 		if name == "" {
 			return
 		}
-		if wait := l.take(name, time.Now()); wait > 0 {
-			c.Header("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-			c.Header("Cache-Control", "no-store")
-			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "too many requests, try again later"})
+		left, wait := l.take(name, time.Now())
+		c.Header("X-RateLimit-Limit", strconv.Itoa(burst))
+		c.Header("X-RateLimit-Remaining", strconv.Itoa(left))
+		if wait > 0 {
+			tooMany(c, wait)
 		}
 	}
+}
+
+// tooMany [Private]: answers 429 with the time to wait.
+func tooMany(c *gin.Context, wait time.Duration) {
+	c.Header("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+	c.Header("Cache-Control", "no-store")
+	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "too many requests, try again later"})
 }
 
 // visitor [Private]: requests left at a time.
@@ -141,8 +179,13 @@ type limiter struct {
 	cleaned          time.Time
 }
 
-// take [Private]: uses one request, or returns the time to wait.
-func (l *limiter) take(name string, now time.Time) time.Duration {
+// newLimiter [Private]: creates a limiter without visitors.
+func newLimiter(perSecond float64, burst int) *limiter {
+	return &limiter{perSecond: perSecond, burst: float64(burst), visitors: map[string]visitor{}}
+}
+
+// take [Private]: uses one request and returns how many are left, or the time to wait.
+func (l *limiter) take(name string, now time.Time) (int, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if now.Sub(l.cleaned) > time.Minute {
@@ -155,10 +198,10 @@ func (l *limiter) take(name string, now time.Time) time.Duration {
 		left = l.now(v, now)
 	}
 	if left < 1 {
-		return time.Duration((1 - left) / l.perSecond * float64(time.Second))
+		return 0, time.Duration((1 - left) / l.perSecond * float64(time.Second))
 	}
 	l.visitors[name] = visitor{left - 1, now}
-	return 0
+	return int(left - 1), 0
 }
 
 // now [Private]: returns the requests left now.

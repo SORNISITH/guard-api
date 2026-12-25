@@ -1,12 +1,12 @@
 # guard-api: Request limits and security headers for Gin
 
-Protects an app against too many requests from one visitor and adds the usual security headers. It also has short helpers for browser cache. No database needed.
+Protects an app: it limits requests, blocks visitors after many bad ones, refuses requests from other websites and adds security headers. It also has short helpers for browser cache. No database needed.
 
 ## Configuration
 
 ```go
 r.SetTrustedProxies([]string{"10.0.0.0/8"}) // the address of your proxy, nil without one
-err := guardapi.New(guardapi.Config{Router: r, HTTPS: true}).Init() // before the other routes
+err := guardapi.New(guardapi.Config{Router: r, HTTPS: true, MaxBody: 2 << 20, Uploads: []string{"/api/files"}, BlockAfter: 200}).Init() // before the other routes
 ```
 
 ### Config
@@ -19,14 +19,23 @@ err := guardapi.New(guardapi.Config{Router: r, HTTPS: true}).Init() // before th
 | `Key` | `func(*gin.Context) string` | `guardapi.ByIP`; `""` = no limit for this request |
 | `Headers` | `map[string]string` | `guardapi.DefaultHeaders()`; `""` removes a header |
 | `HTTPS` | `bool` | `false`; `true` = browsers use only https for a year |
+| `Origins` | `[]string` | none; other websites that can send requests, `"*"` = all |
+| `MaxBody` | `int64` | `0` = no limit; bytes of one request, over it `413` |
+| `Uploads` | `[]string` | none; routes without `MaxBody`, `"/api/print/"` = all below |
+| `BlockAfter` | `int` | `0` = off; bad answers (`401` `403` `404` `429`) in `BlockTime` |
+| `BlockTime` | `time.Duration` | `10 * time.Minute` |
+| `OnBlock` | `func(c *gin.Context, key string)` | none |
 
 ## Custom
 
 ```go
 r.POST("/contact", guardapi.Limit(5, 5), contact)                  // 5 each minute
+r.POST("/login", guardapi.Limit(20, 20), guardapi.LimitBy(guardapi.ByField("email"), 5, 5), login) // address and email
+r.POST("/posts", guardapi.LimitBy(guardapi.ByUser(userID), 10, 10), createPost) // func userID(c *gin.Context) string
 r.GET("/news", guardapi.Cache(time.Minute, time.Hour), news)       // browser, CDN
 r.GET("/me", guardapi.PrivateCache(time.Minute), me)               // browser only
 guardapi.Config{Key: func(c *gin.Context) string { return c.GetHeader("X-Api-Key") }}
+guardapi.Config{OnBlock: func(c *gin.Context, key string) { audit.Log(c, "blocked", key, nil) }}
 guardapi.Config{Headers: map[string]string{"X-Frame-Options": "DENY"}}
 ```
 
@@ -35,11 +44,15 @@ guardapi.Config{Headers: map[string]string{"X-Frame-Options": "DENY"}}
 - `guardapi.New(config Config) *Module`, `(m *Module) Init() error`
 - `guardapi.Limit(perMinute, burst int) gin.HandlerFunc`, `LimitBy(key, perMinute, burst) gin.HandlerFunc`
 - `guardapi.ByIP(c) string`: IPv4 address or IPv6 /64 network
+- `guardapi.ByUser(id func(c) string)`, `ByField(name string)`: keys for `LimitBy`; without a value they use `ByIP`
 - `guardapi.Cache(browser, shared time.Duration) gin.HandlerFunc`, `PrivateCache(browser) gin.HandlerFunc`
 - `guardapi.DefaultHeaders() map[string]string`
 
 ## Limits
 
-- Over the limit: `429` with `Retry-After`.
+- Over the limit: `429` with `Retry-After`. Every limit sends `X-RateLimit-Limit` and `X-RateLimit-Remaining`.
+- Requests without a browser, such as webhooks and phone apps, are not from another website.
+- A limit by email alone lets others lock out a person for a minute: use a high one.
+- Many phones can share one address: do not set `BlockAfter` too low.
 - The counters are in memory: each server counts alone.
 - Behind a proxy without `SetTrustedProxies` all visitors can look like one.
