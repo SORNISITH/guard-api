@@ -16,14 +16,19 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	dbtable "github.com/SORNISITH/db-table"
 	"github.com/gin-gonic/gin"
 )
+
+// scriptFrom: one source of a Content-Security-Policy.
+var scriptFrom = regexp.MustCompile(`^('[A-Za-z0-9+/=_-]+'|https://[^\s;,']+)$`)
 
 // Config [Public]: settings and dependencies.
 type Config struct {
@@ -34,6 +39,7 @@ type Config struct {
 	Headers   map[string]string         // {"X-Frame-Options": "DENY"} changes a header, "" removes it
 	HTTPS     bool                      // true -> browsers use only https for a year
 	Origins   []string                  // []string{"https://app.example.com"}: other websites that can send requests with cookies, "*" = all
+	Scripts   []string                  // []string{"'self'"}: only script files of this website run, also "https://example.com"; empty (default) all
 	MaxBody   int64                     // 2 << 20, bytes of one request; 0 (default) no limit
 	Uploads   []string                  // []string{"/api/files", "/api/print/"}: routes with their own MaxBody, "/" at the end = all below
 
@@ -82,6 +88,11 @@ func (m *Module) Init() error {
 	}
 	if c.Burst < 1 {
 		return errors.New("guard-api: Burst must be 1 or more")
+	}
+	for _, from := range c.Scripts {
+		if !scriptFrom.MatchString(from) {
+			return fmt.Errorf("guard-api: Scripts: %q, use \"'self'\" or \"https://example.com\"", from)
+		}
 	}
 	if c.BlockAfter < 0 || c.BlockTime < time.Second || c.MaxBody < 0 {
 		return errors.New("guard-api: BlockAfter and MaxBody must be 0 or more, BlockTime 1 second or more")
@@ -132,6 +143,9 @@ func (m *Module) headers() gin.HandlerFunc {
 	headers := DefaultHeaders()
 	if m.config.HTTPS {
 		headers["Strict-Transport-Security"] = "max-age=31536000"
+	}
+	if len(m.config.Scripts) > 0 {
+		headers["Content-Security-Policy"] += "; script-src " + strings.Join(m.config.Scripts, " ")
 	}
 	maps.Copy(headers, m.config.Headers)
 	return func(c *gin.Context) {

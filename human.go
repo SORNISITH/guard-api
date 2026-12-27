@@ -51,6 +51,8 @@ func Human(key []byte) gin.HandlerFunc {
 			return
 		}
 		page := strings.NewReplacer("@TASK@", newTask(key, time.Now()), "@BITS@", strconv.Itoa(humanBits)).Replace(humanPage)
+		// The page is ours to the last letter, so its own script may run.
+		c.Header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'self'")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(page))
 		c.Abort()
 	}

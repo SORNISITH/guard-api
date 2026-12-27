@@ -178,3 +178,23 @@ func TestKeys(t *testing.T) {
 		t.Error("the user is not counted on every device")
 	}
 }
+
+func TestScripts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	policy := func(scripts ...string) (string, error) {
+		r := gin.New()
+		err := New(Config{Router: r, Scripts: scripts}).Init()
+		return get(r, "/", "1.1.1.1:1").Header().Get("Content-Security-Policy"), err
+	}
+	if got, err := policy(); err != nil || strings.Contains(got, "script-src") {
+		t.Error("scripts are closed without Scripts: ", got, err)
+	}
+	if got, err := policy("'self'", "https://example.com"); err != nil || !strings.HasSuffix(got, "frame-ancestors 'self'; script-src 'self' https://example.com") {
+		t.Error(got, err)
+	}
+	for _, wrong := range []string{"", "self", "*", "http://example.com", "'self'; default-src *", "https://a.example.com https://b.example.com"} {
+		if _, err := policy(wrong); err == nil {
+			t.Errorf("accepted %q", wrong)
+		}
+	}
+}

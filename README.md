@@ -23,6 +23,7 @@ err := guardapi.New(guardapi.Config{Router: r, HTTPS: true, MaxBody: 2 << 20, Up
 | `Headers` | `map[string]string` | `guardapi.DefaultHeaders()`; `""` removes a header |
 | `HTTPS` | `bool` | `false`; `true` = browsers use only https for a year |
 | `Origins` | `[]string` | none; other websites that can send requests, `"*"` = all |
+| `Scripts` | `[]string` | none, all scripts run; `"'self'"` = only script files of this website |
 | `MaxBody` | `int64` | `0` = no limit; bytes of one request, over it `413` |
 | `Uploads` | `[]string` | none; routes without `MaxBody`, `"/api/print/"` = all below |
 | `BlockAfter` | `int` | `0` = off; bad answers (`401` `403` `404` `429`) in `BlockTime` |
@@ -40,6 +41,7 @@ r.GET("/me", guardapi.PrivateCache(time.Minute), me)               // browser on
 guardapi.Config{Key: func(c *gin.Context) string { return c.GetHeader("X-Api-Key") }}
 guardapi.Config{OnBlock: func(c *gin.Context, key string) { audit.Log(c, "blocked", key, nil) }}
 guardapi.Config{Headers: map[string]string{"X-Frame-Options": "DENY"}}
+guardapi.Config{Scripts: []string{"'self'", "https://example.com"}} // CSP: no script inside the HTML runs
 ```
 
 ```go
@@ -50,6 +52,16 @@ human := guardapi.Human(key) // 32 bytes, the same key on all servers
 r.GET("/register", human, registerPage)
 r.POST("/register", human, register)
 ```
+
+## CSRF and CSP
+
+| Attack | Protection |
+| --- | --- |
+| CSRF: another website sends a form with the login of your visitor | on by default: `POST`, `PUT`, `PATCH` and `DELETE` from other websites get `403`; no token in your forms |
+| Your page inside a frame of another website | on by default: `frame-ancestors 'self'` |
+| XSS: a bad script gets into your page | `Scripts: []string{"'self'"}`: only files run, `<script src="/web/page.js"></script>` |
+
+With `Scripts`, move `<script>...</script>` and `onclick="..."` into a file. `<script type="application/json">` still works, for data.
 
 ## API
 
