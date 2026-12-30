@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/SORNISITH/db-connector v0.2.0
 	github.com/SORNISITH/db-table v0.2.1
+	github.com/SORNISITH/theme-ui v0.3.0
 	github.com/gin-gonic/gin v1.12.0
 )
 
