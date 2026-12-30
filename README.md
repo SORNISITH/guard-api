@@ -1,5 +1,7 @@
 # guard-api: Request limits and security headers for Gin
 
+**[Example](https://sornisith.github.io/example/guard-api)**
+
 Protects an app: it limits requests, blocks visitors after many bad ones, refuses requests from other websites and adds security headers. It also has short helpers for browser cache. No database needed.
 
 ## Configuration
