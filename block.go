@@ -16,9 +16,9 @@ import (
 )
 
 // blocker [Private]: keeps visitors out after too many bad requests.
-// shortcut: counts in one process, use a shared store such as Redis for more servers.
 type blocker struct {
 	config Config
+	shared *Module // with Config.Shared: the counters of all servers
 	bad    *limiter
 	mu     sync.Mutex
 	until  map[string]time.Time
@@ -57,14 +57,18 @@ func (b *blocker) handle(c *gin.Context) {
 	if key == "" {
 		return
 	}
-	if wait := b.left(key, time.Now()); wait > 0 {
+	left, add := b.left, b.add
+	if b.shared != nil {
+		left, add = b.sharedLeft, b.sharedAdd
+	}
+	if wait := left(key, time.Now()); wait > 0 {
 		tooMany(c, wait)
 		return
 	}
 	c.Next()
 	switch c.Writer.Status() {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests:
-		if b.add(key, time.Now()) && b.config.OnBlock != nil {
+		if add(key, time.Now()) && b.config.OnBlock != nil {
 			b.config.OnBlock(c, key)
 		}
 	}

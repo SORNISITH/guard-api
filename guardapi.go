@@ -45,7 +45,8 @@ type Config struct {
 
 	BlockAfter int                              // 200, answers 401, 403, 404 and 429 in BlockTime, then the visitor is blocked; 0 (default) off
 	BlockTime  time.Duration                    // 10 * time.Minute (default)
-	DB         *sql.DB                          // for guard.Shared: limits that count on all servers together
+	DB         *sql.DB                          // for Shared and guard.Shared: limits that count on all servers together
+	Shared     bool                             // true -> PerMinute and BlockAfter count on all servers together in DB
 	Dialect    string                           // "sqlite" (default) | "postgres" | "mysql"
 	Table      string                           // "nz_guard" (default)
 	OnBlock    func(c *gin.Context, key string) // audit.Log(c, "blocked", key, nil)
@@ -104,6 +105,9 @@ func (m *Module) Init() error {
 			return fmt.Errorf("guard-api: %w", err)
 		}
 	}
+	if c.Shared && (c.DB == nil || c.PerMinute > 60_000) {
+		return errors.New("guard-api: Shared needs DB, and PerMinute 60000 or less")
+	}
 	var site gin.HandlerFunc
 	if !slices.Contains(c.Origins, "*") {
 		var err error
@@ -113,9 +117,15 @@ func (m *Module) Init() error {
 	}
 	c.Router.Use(m.headers())
 	if c.BlockAfter > 0 {
-		c.Router.Use(newBlocker(c).handle)
+		b := newBlocker(c)
+		if c.Shared {
+			b.shared = m
+		}
+		c.Router.Use(b.handle)
 	}
-	if c.PerMinute > 0 {
+	if c.PerMinute > 0 && c.Shared {
+		c.Router.Use(m.together())
+	} else if c.PerMinute > 0 {
 		c.Router.Use(LimitBy(c.Key, c.PerMinute, c.Burst))
 	}
 	if site != nil {
@@ -207,7 +217,6 @@ type visitor struct {
 }
 
 // limiter [Private]: counts requests.
-// shortcut: counts in one process, use a shared store such as Redis for more servers.
 type limiter struct {
 	mu               sync.Mutex
 	perSecond, burst float64

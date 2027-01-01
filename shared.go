@@ -30,8 +30,7 @@ func (m *Module) Shared(name string, key func(*gin.Context) string, perMinute, b
 		if value == "" {
 			return
 		}
-		sum := sha256.Sum256([]byte(name + "\x00" + value)) // no address or email in the table
-		wait, err := m.take(c.Request.Context(), hex.EncodeToString(sum[:]), each, int64(burst), time.Now().UnixMilli())
+		wait, err := m.take(c.Request.Context(), hidden(name, value), each, int64(burst), time.Now().UnixMilli())
 		if err != nil {
 			slog.Error("guard-api: shared limit", "error", err)
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "try again later"})
@@ -41,6 +40,79 @@ func (m *Module) Shared(name string, key func(*gin.Context) string, perMinute, b
 			tooMany(c, wait)
 		}
 	}
+}
+
+// hidden [Private]: the name of a counter, without an address or email in the table.
+func hidden(name, value string) string {
+	sum := sha256.Sum256([]byte(name + "\x00" + value))
+	return hex.EncodeToString(sum[:])
+}
+
+// patience: a slow database must not stop every page.
+const patience = 2 * time.Second
+
+// together [Private]: the limit of all pages on all servers; without the database each server counts alone.
+func (m *Module) together() gin.HandlerFunc {
+	c := m.config
+	own, each := newLimiter(float64(c.PerMinute)/60, c.Burst), int64(60_000/c.PerMinute)
+	return func(g *gin.Context) {
+		key := c.Key(g)
+		if key == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(g.Request.Context(), patience)
+		defer cancel()
+		now := time.Now()
+		wait, err := m.take(ctx, hidden("all", key), each, int64(c.Burst), now.UnixMilli())
+		if err != nil {
+			if g.Request.Context().Err() == nil {
+				slog.Error("guard-api: shared limit, this server counts alone", "error", err)
+			}
+			_, wait = own.take(key, now)
+		}
+		if wait > 0 {
+			tooMany(g, wait)
+		}
+	}
+}
+
+// sharedLeft [Private]: like left, for a visitor that any server has blocked.
+func (b *blocker) sharedLeft(key string, now time.Time) time.Duration {
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
+	defer cancel()
+	rows, err := b.shared.counts.Find(ctx, "WHERE name = ?", hidden("blocked", key))
+	if err != nil {
+		slog.Error("guard-api: shared block, this server counts alone", "error", err)
+		return b.left(key, now)
+	}
+	if len(rows) == 0 {
+		return 0
+	}
+	return time.UnixMilli(rows[0].Full).Sub(now)
+}
+
+// sharedAdd [Private]: like add, counts the bad requests of all servers; also when the visitor did not wait for the answer.
+func (b *blocker) sharedAdd(key string, now time.Time) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
+	defer cancel()
+	each := max(1, b.config.BlockTime.Milliseconds()/int64(b.config.BlockAfter))
+	wait, err := b.shared.take(ctx, hidden("bad", key), each, int64(b.config.BlockAfter), now.UnixMilli())
+	if err != nil {
+		slog.Error("guard-api: shared block, this server counts alone", "error", err)
+		return b.add(key, now)
+	}
+	if wait == 0 {
+		return false
+	}
+	name, until := hidden("blocked", key), now.Add(b.config.BlockTime).UnixMilli()
+	n, err := b.shared.counts.Exec(ctx, "UPDATE {t} SET full_at = ? WHERE name = ? AND full_at <= ?", until, name, now.UnixMilli())
+	if err == nil && n == 0 {
+		err = b.shared.counts.Insert(ctx, count{name, until})
+	}
+	if err != nil && b.sharedLeft(key, now) <= 0 { // else another server has just blocked it
+		slog.Error("guard-api: visitor not blocked", "error", err)
+	}
+	return err == nil
 }
 
 // take [Private]: uses one request in one statement, so two servers never count wrong.

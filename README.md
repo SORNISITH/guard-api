@@ -20,6 +20,7 @@ err := guardapi.New(guardapi.Config{Router: r, HTTPS: true, MaxBody: 2 << 20, Up
 | `Burst` | `int` | `100` requests at once |
 | `Key` | `func(*gin.Context) string` | `guardapi.ByIP`; `""` = no limit for this request |
 | `DB` | `*sql.DB` | none; required for `Shared` |
+| `Shared` | `bool` | `false`; `true` = `PerMinute` and `BlockAfter` count on all servers together in `DB` |
 | `Dialect` | `string` | `"sqlite"`, `"postgres"`, `"mysql"` |
 | `Table` | `string` | `"nz_guard"` |
 | `Headers` | `map[string]string` | `guardapi.DefaultHeaders()`; `""` removes a header |
@@ -78,10 +79,11 @@ With `Scripts`, move `<script>...</script>` and `onclick="..."` into a file. `<s
 
 ## Limits
 
-- Over the limit: `429` with `Retry-After`. Every limit sends `X-RateLimit-Limit` and `X-RateLimit-Remaining`.
+- Over the limit: `429` with `Retry-After`. Every limit in memory sends `X-RateLimit-Limit` and `X-RateLimit-Remaining`.
 - Requests without a browser, such as webhooks and phone apps, are not from another website.
 - A limit by email alone lets others lock out a person for a minute: use a high one.
 - Many phones can share one address: do not set `BlockAfter` too low.
-- The counters are in memory: each server counts alone, only `Shared` counts together.
+- The counters are in memory: each server counts alone. `Config{Shared: true}` and `guard.Shared` count together.
+- `Config{Shared: true}`: two short queries for each request. Without an answer of the database each server counts alone.
 - `Human` needs JavaScript. It makes many fake accounts slow and expensive, it does not stop a person.
 - Behind a proxy without `SetTrustedProxies` all visitors can look like one.

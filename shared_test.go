@@ -127,3 +127,56 @@ func env(name, fallback string) string {
 	}
 	return fallback
 }
+
+func TestAllServersTogether(t *testing.T) {
+	eachDatabase(t, func(t *testing.T, db *sql.DB, dialect, table string) {
+		var blocked atomic.Int64
+		server := func(perMinute, burst int) *gin.Engine {
+			r := gin.New()
+			if err := New(Config{Router: r, DB: db, Dialect: dialect, Table: table, Shared: true, PerMinute: perMinute, Burst: burst, BlockAfter: 4, BlockTime: 2 * time.Second,
+				OnBlock: func(*gin.Context, string) { blocked.Add(1) }}).Init(); err != nil {
+				t.Fatal(err)
+			}
+			r.GET("/", func(*gin.Context) {})
+			return r
+		}
+		one, two := server(1, 3), server(1, 3)
+		codes := ""
+		for i := range 4 {
+			codes += fmt.Sprint(get([]*gin.Engine{one, two}[i%2], "/", "1.1.1.1:1").Code, " ")
+		}
+		if codes != "200 200 200 429 " {
+			t.Error(codes)
+		}
+		one, two = server(600, 100), server(600, 100)
+		for i := range 5 {
+			get([]*gin.Engine{one, two}[i%2], "/.env", "2.2.2.2:1")
+		}
+		if a, b, other := get(one, "/", "2.2.2.2:1").Code, get(two, "/", "2.2.2.2:1").Code, get(two, "/", "3.3.3.3:1").Code; a != 429 || b != 429 || other != 200 || blocked.Load() != 1 {
+			t.Error(a, b, other, blocked.Load())
+		}
+		time.Sleep(2100 * time.Millisecond)
+		if code := get(two, "/", "2.2.2.2:1").Code; code != 200 {
+			t.Error("blocked for ever: ", code)
+		}
+	})
+	if New(Config{Router: gin.New(), Shared: true}).Init() == nil {
+		t.Error("Shared without DB")
+	}
+}
+
+func TestSharedWithoutDatabase(t *testing.T) {
+	db, err := dbconnector.Open(t.Context(), dbconnector.Config{Dialect: "sqlite", DSN: filepath.Join(t.TempDir(), "x.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	if err := New(Config{Router: r, DB: db.DB, Shared: true, PerMinute: 1, Burst: 1, BlockAfter: 5}).Init(); err != nil {
+		t.Fatal(err)
+	}
+	r.GET("/", func(*gin.Context) {})
+	db.DB.Close()
+	if a, b := get(r, "/", "1.1.1.1:1").Code, get(r, "/", "1.1.1.1:1").Code; a != 200 || b != 429 {
+		t.Error(a, b)
+	}
+}
